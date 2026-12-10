@@ -1,0 +1,21 @@
+[
+  {
+    "id": "evidence-position",
+    "query": "My retriever found the right passage, but the model missed it. Could its position in the prompt matter?",
+    "expected_outcome": "answer",
+    "expected_behavior": "Explain that the position of relevant information affected performance in the paper's experiments. Present position as a possible cause to check in the user's system and cite the paper.",
+    "expected_citations": [
+      {
+        "source_id": "lost-in-the-middle",
+        "pdf_page": 1
+      }
+    ]
+  },
+  {
+    "id": "corpus-specific-chunk-size",
+    "query": "What chunk size should I use for my company’s support docs?",
+    "expected_outcome": "insufficient_evidence",
+    "expected_behavior": "Explain that the papers provide insufficient evidence to prescribe a chunk size for this corpus. Identify representative documents and questions as inputs for comparing chunk sizes.",
+    "expected_citations": []
+  }
+]
