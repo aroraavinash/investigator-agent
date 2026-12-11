@@ -1,4 +1,4 @@
-# Customer Support Research Agent
+# Investigator Agent
 
 ## Release 1 proposal
 
