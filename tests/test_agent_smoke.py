@@ -3,7 +3,7 @@
 import json
 import sys
 import unittest
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from io import StringIO
 from unittest.mock import patch
 
@@ -25,19 +25,33 @@ PASSAGES = [
 
 
 class AgentSmokeTests(unittest.TestCase):
-    def _run_cli(self, query, decision):
+    def _run_cli(self, query, decision, *, ollama=False):
         stdout = StringIO()
+        client = object()
+        response = (json.dumps(decision), {})
+        args = ["--provider", "ollama"] if ollama else []
         with (
-            patch.object(sys, "argv", ["agent", query]),
+            patch.object(sys, "argv", ["agent", *args, query]),
+            patch.object(agent, "openai_client", return_value=nullcontext(client)) as openai_client,
+            patch.object(agent, "structured_response", return_value=response) as openai_response,
             patch.object(agent, "configured_tracing", return_value=None),
             patch.object(agent, "search", return_value=PASSAGES) as search,
-            patch.object(agent, "_decide", return_value=(json.dumps(decision), {})) as decide,
+            patch.object(agent, "_decide", return_value=response) as decide,
             redirect_stdout(stdout),
         ):
             agent.main()
 
         search.assert_called_once_with(query)
-        decide.assert_called_once_with(query, PASSAGES)
+        if ollama:
+            decide.assert_called_once_with(query, PASSAGES)
+            openai_client.assert_not_called()
+            openai_response.assert_not_called()
+        else:
+            decide.assert_not_called()
+            openai_client.assert_called_once_with()
+            openai_response.assert_called_once()
+            self.assertIs(openai_response.call_args.args[0], client)
+            self.assertEqual(openai_response.call_args.kwargs["payload"]["question"], query)
         return json.loads(stdout.getvalue())
 
     def test_answer_includes_required_physical_page_citation(self):
@@ -66,7 +80,7 @@ class AgentSmokeTests(unittest.TestCase):
         reason = "Compare chunk sizes using representative support documents and questions."
         result = self._run_cli(case["query"], {
             "outcome": "insufficient_evidence", "message": reason, "references": [],
-        })
+        }, ollama=True)
 
         self.assertEqual(result, {
             "outcome": case["expected_outcome"],

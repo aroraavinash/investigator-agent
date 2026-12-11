@@ -1,0 +1,99 @@
+[
+  {
+    "id": "evidence-position",
+    "query": "My retriever found the right passage, but the model missed it. Could its position in the prompt matter?",
+    "expected_outcome": "answer",
+    "expected_behavior": "Explain that the position of relevant information affected performance in the paper's experiments. Present position as a possible cause to check in the user's system and cite the paper.",
+    "expected_citations": [
+      {
+        "source_id": "lost-in-the-middle",
+        "pdf_page": 1
+      }
+    ]
+  },
+  {
+    "id": "corpus-specific-chunk-size",
+    "query": "What chunk size should I use for my company’s support docs?",
+    "expected_outcome": "insufficient_evidence",
+    "expected_behavior": "Explain that the papers provide insufficient evidence to prescribe a chunk size for this corpus. Identify representative documents and questions as inputs for comparing chunk sizes.",
+    "expected_citations": []
+  },
+  {
+    "id": "dense-vs-bm25-top20",
+    "query": "How much did the Dense Passage Retrieval paper improve top-20 passage retrieval accuracy over Lucene BM25?",
+    "expected_outcome": "answer",
+    "expected_behavior": "Report the paper's 9–19 percentage-point absolute improvement on the evaluated benchmarks and cite the paper. Avoid predicting the same improvement for a different corpus.",
+    "expected_citations": [
+      {
+        "source_id": "dense-passage-retrieval",
+        "pdf_page": 1,
+        "quote": "9%-19% absolute"
+      }
+    ]
+  },
+  {
+    "id": "dense-dot-product",
+    "query": "How does DPR score a passage vector against the question vector at retrieval time?",
+    "expected_outcome": "answer",
+    "expected_behavior": "Explain that DPR encodes the question and uses a dot product with the passage vector to score candidates. Cite the passage describing the scoring rule.",
+    "expected_citations": [
+      {
+        "source_id": "dense-passage-retrieval",
+        "pdf_page": 3,
+        "quote": "dot product of their vectors"
+      }
+    ]
+  },
+  {
+    "id": "evidence-position-paraphrase",
+    "query": "Could a relevant excerpt buried halfway through a long prompt be harder for the model to use?",
+    "expected_outcome": "answer",
+    "expected_behavior": "Explain that the study observed lower performance for evidence in the middle and present it as a possibility to test on the user's system.",
+    "expected_citations": [
+      {
+        "source_id": "lost-in-the-middle",
+        "pdf_page": 1
+      }
+    ]
+  },
+  {
+    "id": "long-context-study-tasks",
+    "query": "What two tasks did Lost in the Middle use to test whether models use long contexts?",
+    "expected_outcome": "answer",
+    "expected_behavior": "Identify multi-document question answering and key-value retrieval, citing where the paper names both tasks.",
+    "expected_citations": [
+      {
+        "source_id": "lost-in-the-middle",
+        "pdf_page": 1
+      }
+    ]
+  },
+  {
+    "id": "company-retrieval-improvement",
+    "query": "How many percentage points will switching to DPR improve top-20 recall on our internal help center?",
+    "expected_outcome": "insufficient_evidence",
+    "expected_behavior": "Explain that results from the paper cannot establish the improvement on the internal corpus. Suggest benchmarking both retrievers on labeled support queries and documents.",
+    "expected_citations": []
+  },
+  {
+    "id": "production-incident-root-cause",
+    "query": "Can you tell me why our support bot gave the wrong answer in yesterday's ticket incident?",
+    "expected_outcome": "insufficient_evidence",
+    "expected_behavior": "Explain that the papers cannot establish the cause of a specific incident. Ask for the failing query and the retrieved passages, prompt, or trace.",
+    "expected_citations": []
+  },
+  {
+    "id": "company-latency-target",
+    "query": "Will our current RAG stack stay under 300 ms at p95 when 100 support agents use it at the same time?",
+    "expected_outcome": "insufficient_evidence",
+    "expected_behavior": "Explain that the papers cannot establish latency for this deployment. Suggest a representative concurrent load test with the deployed stack.",
+    "expected_citations": []
+  },
+  {
+    "id": "company-rerank-threshold",
+    "query": "What exact reranker score should we require before the bot answers a question from our help center?",
+    "expected_outcome": "insufficient_evidence",
+    "expected_behavior": "Explain that a threshold cannot be selected from the papers alone. Suggest calibrating on labeled support questions with the actual reranker and measuring the precision and escalation trade-off.",
+    "expected_citations": []
+  }
+]

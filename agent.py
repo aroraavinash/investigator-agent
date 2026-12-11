@@ -1,18 +1,20 @@
-"""Run the Release 1 support workflow against the local research corpus."""
+"""Investigate support questions against the local research corpus."""
 
 import argparse
 import json
 import os
 import sys
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from time import perf_counter
 from typing import TYPE_CHECKING, Literal, TypedDict
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
 
 from dotenv import load_dotenv
 
+from mcp_retrieval import MCPRetrievalError, MCPRetriever, TOOL_NAME
 from openai_backend import openai_client, structured_response
 from retrieval import Passage, search
 
@@ -20,6 +22,7 @@ if TYPE_CHECKING:
     from langfuse import Langfuse
 
 
+DEFAULT_PROVIDER = "openai"
 MODEL = "qwen3:4b-instruct-2507-q4_K_M"
 CHAT_URL = "http://127.0.0.1:11434/api/chat"
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -67,6 +70,9 @@ class Investigation(TypedDict):
 class InvestigationEvidence:
     passages: list[Passage] | None = None
     trace_id: str | None = None
+    retrieval_ms: float | None = None
+    mcp_call_ms: float | None = None
+    synthesis_usage: dict[str, int] | None = None
 
 
 def _decision_input(question: str, passages: list[Passage]) -> dict:
@@ -206,10 +212,12 @@ def investigate(
     question: str, *, tracing: "Langfuse | None" = None, case_id: str | None = None,
     evidence: InvestigationEvidence | None = None,
     generator: OpenAIGenerator | None = None,
+    mcp_retriever: MCPRetriever | None = None,
 ) -> Investigation:
     """Retrieve evidence, ask for a decision, and validate its references."""
     question = question.strip()
-    trace_input: dict[str, int | str] = {"query_chars": len(question)}
+    mode = "mcp" if mcp_retriever is not None else "direct"
+    trace_input: dict[str, int | str] = {"query_chars": len(question), "retrieval_mode": mode}
     if case_id is not None:
         trace_input["case_id"] = case_id
     with _observe(tracing, "investigate-support-query", "agent", input=trace_input) as root:
@@ -221,7 +229,27 @@ def investigate(
             raise ValueError("Enter a nonempty question.")
 
         with _observe(tracing, "retrieve-paper-passages", "retriever") as retrieval_span:
-            passages = search(question)
+            started = perf_counter()
+            try:
+                if mcp_retriever is None:
+                    passages = search(question)
+                else:
+                    with _observe(tracing, TOOL_NAME, "tool") as tool_span:
+                        try:
+                            passages = mcp_retriever(question)
+                        except MCPRetrievalError as exc:
+                            if tool_span is not None:
+                                tool_span.update(metadata={"phase": exc.phase, "category": exc.category})
+                            raise
+                        if tool_span is not None:
+                            tool_span.update(output={
+                                "passage_count": len(passages), "call_ms": mcp_retriever.last_call_ms,
+                            })
+            finally:
+                if evidence is not None:
+                    evidence.retrieval_ms = round((perf_counter() - started) * 1000, 1)
+                    if mcp_retriever is not None:
+                        evidence.mcp_call_ms = mcp_retriever.last_call_ms
             if evidence is not None:
                 evidence.passages = passages
             if retrieval_span is not None:
@@ -242,6 +270,8 @@ def investigate(
             ) as synthesis_span:
                 decide = generator.decide if generator else _decide
                 raw, usage = decide(question, passages)
+                if evidence is not None:
+                    evidence.synthesis_usage = usage
                 result = _result(raw, passages)
                 if synthesis_span is not None:
                     synthesis_span.update(
@@ -275,11 +305,20 @@ def main():
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("question", nargs="?")
     inputs.add_argument("--starter-cases", action="store_true", help="run both starter questions")
-    parser.add_argument("--provider", choices=("ollama", "openai"), default="ollama")
+    parser.add_argument(
+        "--provider", choices=("ollama", "openai"), default=DEFAULT_PROVIDER,
+        help="model provider (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--retriever", choices=("direct", "mcp"), default="direct",
+        help="retrieval mode (default: %(default)s)",
+    )
     args = parser.parse_args()
     tracing = None
     try:
-        with generation_provider(args.provider) as generator:
+        with ExitStack() as resources:
+            generator = resources.enter_context(generation_provider(args.provider))
+            mcp_retriever = MCPRetriever(resources) if args.retriever == "mcp" else None
             tracing = configured_tracing()
             if args.starter_cases:
                 cases = json.loads(STARTER_CASES.read_text(encoding="utf-8"))
@@ -288,12 +327,15 @@ def main():
                         "case_id": case["id"],
                         **investigate(
                             case["query"], tracing=tracing, case_id=case["id"], generator=generator,
+                            mcp_retriever=mcp_retriever,
                         ),
                     }
                     for case in cases
                 ]
             else:
-                result = investigate(args.question, tracing=tracing, generator=generator)
+                result = investigate(
+                    args.question, tracing=tracing, generator=generator, mcp_retriever=mcp_retriever,
+                )
     except (OSError, RuntimeError, ValueError) as exc:
         parser.error(str(exc))
     finally:

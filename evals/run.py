@@ -3,13 +3,19 @@
 import argparse
 import json
 from collections import Counter
+from contextlib import ExitStack
+from hashlib import sha256
 from pathlib import Path
+from subprocess import CalledProcessError, run as run_process
 from time import perf_counter
 from uuid import uuid4
 
 from agent import (
-    MODEL, STARTER_CASES, InvestigationEvidence, configured_tracing, generation_provider, investigate,
+    DECISION_SCHEMA, DEFAULT_PROVIDER, INSTRUCTIONS, MODEL, PROJECT_ROOT, STARTER_CASES,
+    InvestigationEvidence, configured_tracing,
+    generation_provider, investigate,
 )
+from mcp_retrieval import MCPRetrievalError, MCPRetriever
 from retrieval import PAPERS
 
 
@@ -101,13 +107,14 @@ def _assess(row: dict) -> None:
     row["status"] = "failed" if failures else "passed" if review is not None else "needs_review"
 
 
-def _run_case(case: dict, tracing, generator=None) -> dict:
+def _run_case(case: dict, tracing, generator=None, mcp_retriever=None) -> dict:
     evidence = InvestigationEvidence()
     started = perf_counter()
     result, error = None, None
     try:
         result = investigate(
             case["query"], tracing=tracing, case_id=case["id"], evidence=evidence, generator=generator,
+            mcp_retriever=mcp_retriever,
         )
     except (OSError, RuntimeError, ValueError) as exc:
         error = {
@@ -115,6 +122,8 @@ def _run_case(case: dict, tracing, generator=None) -> dict:
             "type": type(exc).__name__,
             "message": str(exc),
         }
+        if isinstance(exc, MCPRetrievalError):
+            error.update(phase=exc.phase, category=exc.category)
     row = {
         "case_id": case["id"],
         "query": case["query"],
@@ -123,11 +132,33 @@ def _run_case(case: dict, tracing, generator=None) -> dict:
         "retrieved_passages": evidence.passages,
         "trace_id": evidence.trace_id,
         "elapsed_ms": round((perf_counter() - started) * 1000, 1),
+        "retrieval_ms": evidence.retrieval_ms,
+        "mcp_call_ms": evidence.mcp_call_ms,
+        "synthesis_usage": evidence.synthesis_usage,
         "execution_error": error,
         "review": None,
     }
     _assess(row)
     return row
+
+
+def _provenance(cases: list[dict]) -> dict:
+    try:
+        revision = run_process(
+            ["git", "rev-parse", "HEAD"], cwd=PROJECT_ROOT, capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        dirty = bool(run_process(
+            ["git", "status", "--porcelain"], cwd=PROJECT_ROOT, capture_output=True, text=True, check=True,
+        ).stdout)
+    except (OSError, CalledProcessError):
+        revision, dirty = None, None
+    return {
+        "commit": revision,
+        "working_tree_dirty": dirty,
+        "dataset_sha256": sha256(json.dumps(cases, sort_keys=True).encode()).hexdigest(),
+        "corpus_sha256": sha256((PAPERS / "manifest.json").read_bytes()).hexdigest(),
+        "prompt_sha256": sha256(json.dumps([INSTRUCTIONS, DECISION_SCHEMA], sort_keys=True).encode()).hexdigest(),
+    }
 
 
 def _summarize(report: dict) -> None:
@@ -172,7 +203,14 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="run the agent and emit a JSON evaluation report")
     run.add_argument("--cases", type=Path, default=STARTER_CASES)
-    run.add_argument("--provider", choices=("ollama", "openai"), default="ollama")
+    run.add_argument(
+        "--provider", choices=("ollama", "openai"), default=DEFAULT_PROVIDER,
+        help="model provider (default: %(default)s)",
+    )
+    run.add_argument(
+        "--retriever", choices=("direct", "mcp"), default="direct",
+        help="retrieval mode (default: %(default)s)",
+    )
     review = commands.add_parser("review", help="apply semantic judgments to an existing report")
     review.add_argument("report", type=Path)
     review.add_argument("reviews", type=Path)
@@ -181,15 +219,24 @@ def main():
     try:
         if args.command == "run":
             cases = _load_cases(args.cases)
-            with generation_provider(args.provider) as generator:
+            with ExitStack() as resources:
+                generator = resources.enter_context(generation_provider(args.provider))
+                mcp_retriever = MCPRetriever(resources) if args.retriever == "mcp" else None
                 tracing = configured_tracing()
                 try:
                     report = {
                         "run_id": uuid4().hex,
                         "case_file": str(args.cases),
+                        "provenance": _provenance(cases),
                         "generation": {"provider": args.provider, "model": generator.model if generator else MODEL},
-                        "cases": [_run_case(case, tracing, generator) for case in cases],
+                        "retrieval": {"mode": args.retriever},
+                        "cases": [_run_case(case, tracing, generator, mcp_retriever) for case in cases],
                     }
+                    if mcp_retriever is not None:
+                        report["retrieval"].update(
+                            startup_ms=mcp_retriever.startup_ms, tool_calls=mcp_retriever.call_count,
+                            discoveries=mcp_retriever.discovery_count,
+                        )
                 finally:
                     if tracing is not None:
                         tracing.flush()

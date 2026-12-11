@@ -19,14 +19,14 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-For OpenAI, set `OPENAI_API_KEY` in your shell or in the project's Git-ignored `.env`. The first retrieval downloads the embedding model if it is absent from the local cache.
+OpenAI is the default generation provider on Release 2. Set `OPENAI_API_KEY` in your shell or in the project's Git-ignored `.env`. The first retrieval downloads the embedding model if it is absent from the local cache.
 
 ```bash
 python -m agent --provider openai --starter-cases
 python -m agent --provider openai "Could evidence position affect my model's answer?"
 ```
 
-Release 1 also supports local generation with Ollama, the CLI default on this branch. With Ollama running locally, pull the model and select it explicitly for the demo.
+For local generation, start Ollama, pull the model, and select it explicitly.
 
 ```bash
 ollama pull qwen3:4b-instruct-2507-q4_K_M
@@ -60,7 +60,7 @@ python -m evals.judge .runtime/evals/release1.json > .runtime/evals/release1-jud
 
 ```bash
 python -m pip check
-python -m compileall -q agent.py openai_backend.py retrieval.py evals tests
+python -m compileall -q agent.py mcp_retrieval.py openai_backend.py retrieval.py evals tests
 python -m unittest discover -s tests -v
 ```
 
@@ -69,4 +69,10 @@ To run the full Release 1 demo, evaluation, and smoke tests in one command, run 
 ## Releases
 
 - **Release 1** runs the complete CLI workflow with direct retrieval, page-level citations, optional Langfuse tracing, evaluation, and CI. See the [proposal](PROPOSAL-RELEASE-1.md) and [implementation plan](IMPLEMENTATION-PLAN-RELEASE-1.md).
-- **Release 2** adds a read-only Model Context Protocol (MCP) interface for the same retriever. The goal is to let the agent and an independent MCP client discover and call the search tool, then compare direct and MCP runs for retrieval parity, answer quality, and failure handling.
+- **Release 2** adds a read-only Model Context Protocol (MCP) interface for the same retriever. The agent and an independent MCP client can discover and call the search tool. The evaluation runner compares direct and MCP runs for retrieval parity, answer quality, and failure handling. See the [proposal](PROPOSAL-RELEASE-2.md) and [implementation plan](IMPLEMENTATION-PLAN-RELEASE-2.md).
+
+Run the starter cases through the MCP tool from this branch:
+
+```bash
+python -m agent --retriever mcp --starter-cases
+```
