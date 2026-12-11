@@ -13,6 +13,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from dotenv import load_dotenv
 
+from openai_backend import openai_client, structured_response
 from retrieval import Passage, search
 
 if TYPE_CHECKING:
@@ -68,14 +69,18 @@ class InvestigationEvidence:
     trace_id: str | None = None
 
 
-def _decide(question: str, passages: list[Passage]) -> tuple[str, dict[str, int]]:
+def _decision_input(question: str, passages: list[Passage]) -> dict:
     excerpts = [
         {"id": index, "title": passage["title"], "text": " ".join(passage["text"].split())}
         for index, passage in enumerate(passages, start=1)
     ]
+    return {"question": question, "excerpts": excerpts}
+
+
+def _decide(question: str, passages: list[Passage]) -> tuple[str, dict[str, int]]:
     messages = [
         {"role": "system", "content": INSTRUCTIONS},
-        {"role": "user", "content": json.dumps({"question": question, "excerpts": excerpts})},
+        {"role": "user", "content": json.dumps(_decision_input(question, passages))},
     ]
     payload = {
         "model": MODEL,
@@ -109,6 +114,27 @@ def _decide(question: str, passages: list[Passage]) -> tuple[str, dict[str, int]
         if type(count) is int and count >= 0:
             usage[kind] = count
     return content, usage
+
+
+@dataclass
+class OpenAIGenerator:
+    client: object
+    model: str
+
+    def decide(self, question: str, passages: list[Passage]) -> tuple[str, dict[str, int]]:
+        return structured_response(
+            self.client, model=self.model, name="support_decision", schema=DECISION_SCHEMA,
+            instructions=INSTRUCTIONS, payload=_decision_input(question, passages),
+        )
+
+
+@contextmanager
+def generation_provider(provider: str):
+    if provider == "ollama":
+        yield None
+        return
+    with openai_client() as client:
+        yield OpenAIGenerator(client, os.getenv("OPENAI_GENERATION_MODEL", "gpt-5.4-mini"))
 
 
 def _insufficient(reason: str) -> Investigation:
@@ -179,6 +205,7 @@ def _observe(client: "Langfuse | None", name: str, kind: str, **attributes):
 def investigate(
     question: str, *, tracing: "Langfuse | None" = None, case_id: str | None = None,
     evidence: InvestigationEvidence | None = None,
+    generator: OpenAIGenerator | None = None,
 ) -> Investigation:
     """Retrieve evidence, ask for a decision, and validate its references."""
     question = question.strip()
@@ -209,9 +236,12 @@ def investigate(
         if passages:
             with _observe(
                 tracing, "synthesize-support-answer", "generation",
-                model=MODEL, model_parameters=MODEL_OPTIONS, input={"passage_count": len(passages)},
+                model=generator.model if generator else MODEL,
+                model_parameters=None if generator else MODEL_OPTIONS,
+                input={"passage_count": len(passages)},
             ) as synthesis_span:
-                raw, usage = _decide(question, passages)
+                decide = generator.decide if generator else _decide
+                raw, usage = decide(question, passages)
                 result = _result(raw, passages)
                 if synthesis_span is not None:
                     synthesis_span.update(
@@ -245,21 +275,25 @@ def main():
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("question", nargs="?")
     inputs.add_argument("--starter-cases", action="store_true", help="run both starter questions")
+    parser.add_argument("--provider", choices=("ollama", "openai"), default="ollama")
     args = parser.parse_args()
     tracing = None
     try:
-        tracing = configured_tracing()
-        if args.starter_cases:
-            cases = json.loads(STARTER_CASES.read_text(encoding="utf-8"))
-            result = [
-                {
-                    "case_id": case["id"],
-                    **investigate(case["query"], tracing=tracing, case_id=case["id"]),
-                }
-                for case in cases
-            ]
-        else:
-            result = investigate(args.question, tracing=tracing)
+        with generation_provider(args.provider) as generator:
+            tracing = configured_tracing()
+            if args.starter_cases:
+                cases = json.loads(STARTER_CASES.read_text(encoding="utf-8"))
+                result = [
+                    {
+                        "case_id": case["id"],
+                        **investigate(
+                            case["query"], tracing=tracing, case_id=case["id"], generator=generator,
+                        ),
+                    }
+                    for case in cases
+                ]
+            else:
+                result = investigate(args.question, tracing=tracing, generator=generator)
     except (OSError, RuntimeError, ValueError) as exc:
         parser.error(str(exc))
     finally:

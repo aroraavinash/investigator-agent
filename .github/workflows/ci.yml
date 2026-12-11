@@ -28,6 +28,6 @@ jobs:
           python -m pip install -r requirements.txt
           python -m pip check
       - name: Build Python bytecode
-        run: python -m compileall -q agent.py retrieval.py evals tests
+        run: python -m compileall -q agent.py openai_backend.py retrieval.py evals tests
       - name: Run deterministic smoke tests
         run: python -m unittest discover -s tests -v

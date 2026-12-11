@@ -1,5 +1,6 @@
 langfuse==5.3.0
 numpy==2.5.4
+openai==3.66.0
 pypdf==7.1.0
 python-dotenv==1.2.4
 sentence-transformers==5.7.0

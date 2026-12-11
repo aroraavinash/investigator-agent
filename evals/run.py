@@ -7,7 +7,9 @@ from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
 
-from agent import STARTER_CASES, InvestigationEvidence, configured_tracing, investigate
+from agent import (
+    MODEL, STARTER_CASES, InvestigationEvidence, configured_tracing, generation_provider, investigate,
+)
 from retrieval import PAPERS
 
 
@@ -99,12 +101,14 @@ def _assess(row: dict) -> None:
     row["status"] = "failed" if failures else "passed" if review is not None else "needs_review"
 
 
-def _run_case(case: dict, tracing) -> dict:
+def _run_case(case: dict, tracing, generator=None) -> dict:
     evidence = InvestigationEvidence()
     started = perf_counter()
     result, error = None, None
     try:
-        result = investigate(case["query"], tracing=tracing, case_id=case["id"], evidence=evidence)
+        result = investigate(
+            case["query"], tracing=tracing, case_id=case["id"], evidence=evidence, generator=generator,
+        )
     except (OSError, RuntimeError, ValueError) as exc:
         error = {
             "stage": "retrieval" if evidence.passages is None else "synthesis",
@@ -168,6 +172,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="run the agent and emit a JSON evaluation report")
     run.add_argument("--cases", type=Path, default=STARTER_CASES)
+    run.add_argument("--provider", choices=("ollama", "openai"), default="ollama")
     review = commands.add_parser("review", help="apply semantic judgments to an existing report")
     review.add_argument("report", type=Path)
     review.add_argument("reviews", type=Path)
@@ -176,16 +181,18 @@ def main():
     try:
         if args.command == "run":
             cases = _load_cases(args.cases)
-            tracing = configured_tracing()
-            try:
-                report = {
-                    "run_id": uuid4().hex,
-                    "case_file": str(args.cases),
-                    "cases": [_run_case(case, tracing) for case in cases],
-                }
-            finally:
-                if tracing is not None:
-                    tracing.flush()
+            with generation_provider(args.provider) as generator:
+                tracing = configured_tracing()
+                try:
+                    report = {
+                        "run_id": uuid4().hex,
+                        "case_file": str(args.cases),
+                        "generation": {"provider": args.provider, "model": generator.model if generator else MODEL},
+                        "cases": [_run_case(case, tracing, generator) for case in cases],
+                    }
+                finally:
+                    if tracing is not None:
+                        tracing.flush()
         else:
             report = json.loads(args.report.read_text(encoding="utf-8"))
             _apply_reviews(report, json.loads(args.reviews.read_text(encoding="utf-8")))

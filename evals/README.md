@@ -39,3 +39,15 @@ Run the live evaluation separately with Ollama running. The report is saved unde
 mkdir -p .runtime/evals
 python -m evals.run run > .runtime/evals/step-6-starter.json
 ```
+
+## Evaluate with OpenAI
+
+Set `OPENAI_API_KEY` in the project’s Git-ignored `.env` or in your shell. Use `--provider openai` to generate candidate answers through OpenAI. The runner checks the outcomes and citations and saves the candidates. The judge reads that saved report. Both OpenAI commands send the selected questions and evidence or responses to the OpenAI API.
+
+```bash
+mkdir -p .runtime/evals
+python -m evals.run run --provider openai > .runtime/evals/openai-candidates.json
+python -m evals.judge .runtime/evals/openai-candidates.json > .runtime/evals/openai-judged.json
+```
+
+You can also judge a saved Ollama run. `OPENAI_GENERATION_MODEL` and `OPENAI_JUDGE_MODEL` override the default generation and judge models. Judge results are recorded separately from automatic checks and human reviews. Compare them with human labels before using them as a release gate.
